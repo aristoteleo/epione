@@ -161,6 +161,11 @@ def compute_connectivities_umap(
     from umap.umap_ import fuzzy_simplicial_set
     
     X = csr_matrix(([], ([], [])), shape=(n_obs, 1))
+    # umap-learn's njit kernels are typed for C-contiguous arrays of these dtypes; the neighbour
+    # arrays reach here through np.take_along_axis, whose result is not contiguous, which numba
+    # rejects with "No conversion from array(float32, 2d, A) to array(float32, 2d, C)".
+    knn_indices = np.ascontiguousarray(knn_indices, dtype=np.int64)
+    knn_distances = np.ascontiguousarray(knn_distances, dtype=np.float32)
     
     connectivities = fuzzy_simplicial_set(
         X,
