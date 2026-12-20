@@ -19,7 +19,9 @@ Decoder (stage 2)
     state-conditioned alternatives (mixture of LoRA experts :mod:`._molora`, FiLM :mod:`._filmhead`,
     attention) were trained and lost on the held-out benchmark -- the MoLoRA gate collapsed to a
     per-cell entropy of 1.351 of a possible ln 4 = 1.386, which makes the expert mixture one
-    unconditional adapter. They stay here as the ablations they are.
+    unconditional adapter. They are kept as supported alternatives rather than as history: select one
+    with ``build_decoder(..., conditioning="molora"|"film")`` and pass its ``MoLoRAConfig`` or
+    ``FiLMConfig`` as ``conditioning_config``. On another corpus the gate may not collapse.
 Joint fine-tuning (stage 3)
     **End-to-end**: the decoder's sequence-level loss is back-propagated into the state encoder,
     with an alignment term that keeps z in the EpiAgent space (:mod:`._joint`).

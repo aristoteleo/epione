@@ -7,6 +7,11 @@ The format roughly follows Keep a Changelog.
 
 ## Unreleased
 
+
+## 0.1.0 — 2026-12-20
+
+First release on PyPI (`pip install epione`).
+
 ### Added
 - seq2PRINT motif effects: `epi.models.seq2print.delta_effects` (scPrinter's `seq2print_delta`: plant a
   motif's consensus in background sequences and average the change in predicted footprints at every
