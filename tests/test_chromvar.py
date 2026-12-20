@@ -62,6 +62,7 @@ def _make_planted_adata(seed=0, n_cells=600, n_peaks=3000, n_motifs=10,
     return ad, labels, group_of_motif
 
 
+@pytest.mark.timeout(300)   # 25 background-peak iterations take ~2 min on CI; see issue on its cost
 def test_bg_peaks_size_and_contents():
     import epione as epi
     ad, *_ = _make_planted_adata()
