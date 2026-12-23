@@ -60,6 +60,40 @@ print("store:", STORE, "-", "present" if (STORE / "cells.tsv").exists() else "no
 """)
 
 md(r"""
+## Part 0 · Stage 0, the space the states live in
+
+Everything downstream is a map **into** one space, so the space has to be defined before anything is
+trained. ACESO does not invent it: the state of a cell is its EpiAgent embedding, an ATAC foundation
+model over a 1,355,445-cCRE vocabulary. RNA is later distilled *onto* something that was measured,
+not onto a latent chosen for convenience.
+
+Three steps, each a function in `epione.models.aceso`:
+
+| step | call | what it does |
+|---|---|---|
+| tokenise | `tokenize_fragments` | fragments to cCRE sentences; `lift_ccre_bed` carries the vocabulary to another genome with the token ids kept |
+| fine-tune | `finetune_ufe` with `UFEConfig` | EpiAgent's official unsupervised recipe (CCA + SR losses) on this corpus, with a held-out gate and early stopping |
+| embed | `embed_cells` | the CLS embedding of each cell: the target `z` that stage 1 learns to predict |
+""")
+
+code(r"""
+cfg0 = aceso.UFEConfig()
+print({f: getattr(cfg0, f) for f in ("num_steps", "lr", "batch_size", "warmup", "alpha_for_cca",
+                                     "patience", "min_gain")})
+Z = pathlib.Path(os.environ.get("ACESO_Z", STORE / "z.npy"))
+if Z.exists():
+    z = np.load(Z, mmap_mode="r")
+    print(f"state target: {z.shape[0]:,} cells x {z.shape[1]} dimensions")
+else:
+    print(f"no state file at {Z}; stage 0 writes it, or set $ACESO_Z")
+""")
+
+md(r"""
+Stage 0 runs in its own environment (EpiAgent needs flash-attn), which is why it is a separate job
+rather than a step inside the others.
+""")
+
+md(r"""
 ## Part 1 · The store is the contract
 
 `build_training_store` consolidates the ingested per-sample files into one directory:
@@ -243,7 +277,58 @@ else:
 """)
 
 md(r"""
-## Part 6 · Using a trained model
+## Part 6 · The conditioning input is a bank, not a vector
+
+The decoder is conditioned on a state, and the obvious thing is to condition it on the state the
+encoder produces from the full transcriptome. Measured on the full store on 2026-11-12, that is a
+silent train/deploy mismatch: **a real deployment panel carries 1-26% of a cell's UMIs, and the
+flagship MERFISH 480 carries 7.9%** (3.2% of its detected genes), about 12x apart in input
+information from the wide view. Train on wide z and deploy on panel z and both losses stay healthy
+while cell-type resolution collapses, because the decoder learns to trust a sharpness that the panel
+cannot supply.
+
+`z_bank` is the fix: a list of z files to sample among, one view drawn per step, so the decoder sees
+the range of widths it will meet.
+
+The same measurement shaped `axes`. A within-type shift that is 0.73 SD in RNA arrives at z as a
+0.0013 cosine wiggle inside a 512-dimensional vector whose principal structure is cell type, and the
+decoder faithfully passes on something buried: 0.3% within/across separation. A ridge probe finds the
+information still present in z (r 0.347 within cardiomyocytes), so what fails is scale, not presence
+— which is why the named axes are a separate, explicit input rather than something to be recovered
+from z.
+""")
+
+code(r"""
+print("z_bank :", dcfg.z_bank or "(single z - the configuration measurement refuted)")
+print("axes   :", dcfg.axes)
+for f in ("within_weight", "within_frac", "triples", "w_rna", "rna_trunk_scale"):
+    if hasattr(dcfg, f):
+        print(f"{f:16s} {getattr(dcfg, f)}")
+""")
+
+md(r"""
+## Part 7 · Stage 3, letting the chromatin loss reach the encoder
+
+Stages 1 and 2 optimise two different things: the encoder matches EpiAgent's embedding, the decoder
+predicts chromatin from whatever the encoder gives it. Stage 3 closes the loop — the decoder's
+sequence-level loss is back-propagated **into the encoder**, so the state is optimised for predicting
+chromatin rather than only for matching z:
+
+    loss = poisson_multinomial(decoder(seq, encoder(panel RNA)), single-cell targets)
+           + lambda_align * [(1 - cos) + InfoNCE](encoder(panel RNA), z_EpiAgent)
+
+The alignment term is not decoration: without it the state drifts out of the EpiAgent space and the
+latent-perturbation operator stops being usable. `lambda_align` is chosen on validation. Panels are
+drawn per sequence by the same `PanelSampler` as stage 1, so panel-agnosticity survives the stage.
+""")
+
+code(r"""
+jcfg = aceso.JointConfig()
+print({f: getattr(jcfg, f) for f in ("epochs", "lr", "cellstate_lr", "encoder_lr",
+                                     "cells_per_sequence", "accum", "warmup")})
+""")
+md(r"""
+## Part 8 · Using a trained model
 
 A checkpoint carries the exact configuration it was trained with, so a model found on disk can say
 what it is without a separate record.
@@ -263,23 +348,77 @@ else:
     print(f"no checkpoint at {CKPT}; set $ACESO_V2_CKPT")
 """)
 
+
 md(r"""
-Prediction is `epi.models.aceso.predict_profiles`: DNA windows in, per-cell profiles out, averaged
-over the forward and reverse-complement strands; `aggregate_regions` reduces them to peaks or
-groups. A variant effect is the same call twice — reference and alternate sequence, same state — and
-on the RNA head the difference in the per-gene rate is a direct expression prediction.
+## Part 9 · A cell the corpus never saw
 
-## Notes
+This is where the model is actually used, and the route depends on how the cell was measured.
 
-* The encoder and decoder are separate jobs on purpose: stage 1 needs scGPT, stage 2 needs the
-  AlphaGenome trunk and the fragment files, and they are rarely installed in one environment.
-  `aceso.require_sites(...)` resolves every external path at start-up and fails there.
-* Fragments are the ATAC target, so a sample with no fragment file contributes to stage 1 and not to
-  stage 2. `TrainingStore.summary()` reports that split explicitly.
-* The corpus is human. A model trained on it transfers to other genomes through the sequence trunk,
-  but the states it knows are the ones its corpus contained — on a mouse embryo benchmark the v1
-  model, trained on that organism, remains the better one.
+**Sequenced nuclei with a gene panel.** Straight through the encoder: `predict_states` takes the
+counts and returns z. This is the path the mouse embryo MERFISH of Figure 3 and the heart sections of
+Figure 5 use — the latter after pooling each cell with its spatial neighbours, because the encoder was
+trained at a depth those sections fall below (median 136 transcripts, 54 genes).
+
+**Cells from another assay — an imaging panel, a whole cell, a shallow combinatorial library.** These
+are *not* passed through the encoder. The encoder was trained on single-nucleus multiome RNA; another
+assay has its own per-gene detection efficiency and its own compartment. Each cell is instead given
+the mean z of its nearest corpus nuclei in expression space, after that efficiency has been removed
+with anchor cell types. The encoder still defines the space — it produced the nuclei's states — but it
+is not applied to the query cells.
+
+Whichever route, check it rather than assume it: `knn_transfer_accuracy` asks whether the neighbours a
+query cell lands among carry its own label.
 """)
+
+code(r"""
+print(aceso.predict_states.__doc__.strip().splitlines()[0])
+print(aceso.knn_transfer_accuracy.__doc__.strip().splitlines()[0])
+print(aceso.knn_neighbors.__doc__.strip().splitlines()[0])
+""")
+
+md(r"""
+One failure mode worth naming: a **whole-cell** scRNA profile encoded as if it were a nucleus lands in
+the wrong place in z, because the cytoplasmic fraction changes which genes are detected. The fix is
+the same per-gene calibration against a corpus group; the check is the kNN one above, and it is cheap.
+""")
+
+md(r"""
+## Part 10 · A variant is the same call twice
+
+A variant effect needs no new machinery: predict with the reference sequence and with the alternate
+sequence, holding the cell state fixed, and take the difference. On the ATAC head that is a change in
+accessibility at 32 bp resolution; on the RNA head it is a change in the per-gene rate, i.e. a direct
+expression prediction. Because the state is an input, the same substitution can be scored in every
+cell state the corpus knows — which is what Figures 4 and 6 do, across cell types, across anatomy and
+across species.
+""")
+
+code(r"""
+print(aceso.predict_profiles.__doc__.strip().splitlines()[0])
+print(aceso.aggregate_regions.__doc__.strip().splitlines()[0])
+""")
+
+md(r"""
+## Part 11 · Judging a trained model
+
+Three questions, three functions, and they do not answer each other:
+
+| question | function | note |
+|---|---|---|
+| does the predicted profile follow the measured one in a cell? | `profile_pearson` | single cells carry ~1 insertion per peak, so this is noisy by construction |
+| does it follow it in a cell type? | `pseudobulk_pearson` | pooling removes that noise and asks about the type's profile |
+| does it get the *differences between* types, not just the shared shape? | the centred correlation (`r_diff`) | the shared profile dominates every uncentred metric |
+
+The third is the one that matters for a conditional model and the one that is easiest to flatter
+yourself on: a model that predicts the same average profile for every cell scores well on the first
+two and zero on the third.
+""")
+
+code(r"""
+for f in ("profile_pearson", "pseudobulk_pearson", "knn_smoothed_pearson"):
+    print(f"{f:22s} {getattr(aceso, f).__doc__.strip().splitlines()[0]}")
+""")
+
 
 nb = nbf.v4.new_notebook()
 nb["cells"] = CELLS
