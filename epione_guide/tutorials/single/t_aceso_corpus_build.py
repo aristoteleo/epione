@@ -138,6 +138,19 @@ if store is not None:
     print(store.cells.organ.value_counts().head(13).to_string())
 """)
 
+code(r"""
+if store is not None:
+    comp = (store.cells.groupby(["corpus", "organ"]).size().unstack(0).fillna(0) / 1e3)
+    comp = comp.loc[comp.sum(1).sort_values().index]
+    fig, ax = plt.subplots(figsize=(5.4, 4.2))
+    comp.plot.barh(stacked=True, ax=ax, width=0.78)
+    ax.set_xlabel("nuclei (thousands)"); ax.set_ylabel("")
+    ax.set_title(f"the corpus: {len(store.cells):,} nuclei", loc="left", fontsize=13)
+    ax.legend(frameon=False, fontsize=9); fig.tight_layout()
+else:
+    print("no store here, so no composition figure; build it or set $ACESO_STORE")
+""")
+
 md(r"""
 ## Part 2 · Named within-type axes
 
@@ -169,6 +182,21 @@ if store is not None and store.axes is not None:
               f"range {score[d, i].min():+.2f} .. {score[d, i].max():+.2f}")
 else:
     print("no axes.npz in the store; write one with aceso.build_axes(STORE)")
+""")
+
+code(r"""
+if store is not None and store.axes is not None:
+    names = list(store.axes["names"]); score = store.axes["score"]; mask = store.axes["mask"]
+    fig, axes = plt.subplots(1, min(4, len(names)), figsize=(2.6 * min(4, len(names)), 2.5), sharey=True)
+    for ax, j in zip(np.atleast_1d(axes), range(min(4, len(names)))):
+        v = score[:, j][mask[:, j].astype(bool)] if mask.ndim == 2 else score[:, j]
+        ax.hist(v[np.isfinite(v)], bins=60, color="#4c72b0")
+        ax.set_title(names[j], fontsize=11); ax.set_xlabel("axis score")
+    np.atleast_1d(axes)[0].set_ylabel("cells")
+    fig.suptitle("where the cells sit on each named axis", x=0.02, ha="left", fontsize=13)
+    fig.tight_layout()
+else:
+    print("no axes in the store; Part 2 builds them with build_axes")
 """)
 
 md(r"""
@@ -269,7 +297,7 @@ RUN = pathlib.Path(os.environ.get("ACESO_V2_RUN", ROOT / "aceso/runs/s2_D"))
 if (RUN / "train.log").exists():
     df = aceso.read_training_log(RUN)
     fig, ax = aceso.plot_training_curve(RUN, keys=("nll", "val_spec_fetal"), show=False)
-    ax[0].set_title("ACESO v2 decoder", loc="left", fontsize=13)
+    np.atleast_1d(ax)[0].set_title("ACESO v2 decoder", loc="left", fontsize=13)
     print(df[[c for c in ("step", "nll", "dense", "contrast", "val_spec_fetal") if c in df]].tail(3)
           .to_string(index=False))
 else:
@@ -304,6 +332,52 @@ print("axes   :", dcfg.axes)
 for f in ("within_weight", "within_frac", "triples", "w_rna", "rna_trunk_scale"):
     if hasattr(dcfg, f):
         print(f"{f:16s} {getattr(dcfg, f)}")
+""")
+
+code(r"""
+# The panel-width measurement, recomputed here rather than quoted: for a sample of store cells, what
+# share of a cell's UMIs does each real deployment panel retain?
+import h5py, json as _json
+
+PANELS = pathlib.Path(os.environ.get("ACESO_PANELS", ROOT / "data/panels/panels.tsv"))
+CSR = STORE / "csr"
+if PANELS.exists() and (CSR / "meta.json").exists() and (STORE / "rna.h5ad").exists():
+    meta = _json.load(open(CSR / "meta.json")); n_cells, n_genes = meta["shape"]
+    with h5py.File(STORE / "rna.h5ad", "r") as f:
+        genes = np.array([g.decode() if isinstance(g, bytes) else g for g in f["var"]["_index"][:]])
+    gi = pd.Series(np.arange(len(genes)), index=genes)
+    pan = pd.read_csv(PANELS, sep="\t")
+    pan = pan[pan.species.eq("human")] if "species" in pan else pan
+    indptr = np.load(CSR / "indptr.npy", mmap_mode="r")
+    indices = np.load(CSR / "indices.npy", mmap_mode="r")
+    data = np.load(CSR / "data.npy", mmap_mode="r")
+    rng = np.random.default_rng(0); rows = rng.choice(n_cells, size=1500, replace=False)
+    cols, vals = [], []
+    for r in rows:
+        a, b = int(indptr[r]), int(indptr[r + 1])
+        cols.append(np.asarray(indices[a:b])); vals.append(np.asarray(data[a:b]))
+    rec = []
+    for name, sub in pan.groupby("panel"):
+        keep = np.zeros(n_genes, bool)
+        idx = gi.reindex(sub.gene.astype(str).unique()).dropna().astype(int).to_numpy()
+        keep[idx] = True
+        frac = np.array([v[keep[c]].sum() / max(v.sum(), 1e-9) for c, v in zip(cols, vals)])
+        rec.append({"panel": name, "n_genes": int(keep.sum()), "umi_fraction": float(np.mean(frac))})
+    cov = pd.DataFrame(rec).sort_values("n_genes")
+    print(cov.to_string(index=False))
+    fig, ax = plt.subplots(figsize=(5.2, 3.6))
+    ax.plot(cov.n_genes, 100 * cov.umi_fraction, "o-", color="#4c72b0")
+    for _, r_ in cov.iterrows():
+        ax.annotate(r_.panel[:28], (r_.n_genes, 100 * r_.umi_fraction), fontsize=8,
+                    xytext=(4, -3), textcoords="offset points")
+    ax.set_xscale("log"); ax.set_xlabel("genes of the panel present in the store")
+    ax.set_ylabel("% of a cell's UMIs retained")
+    ax.set_title(f"what a deployment panel actually carries ({len(rows):,} sampled cells)",
+                 loc="left", fontsize=12)
+    fig.tight_layout()
+else:
+    missing = [str(x) for x in (PANELS, CSR / "meta.json", STORE / "rna.h5ad") if not pathlib.Path(x).exists()]
+    print("cannot measure panel width here; missing:", ", ".join(missing))
 """)
 
 md(r"""
@@ -376,6 +450,29 @@ print(aceso.knn_transfer_accuracy.__doc__.strip().splitlines()[0])
 print(aceso.knn_neighbors.__doc__.strip().splitlines()[0])
 """)
 
+code(r"""
+Zc = pathlib.Path(os.environ.get("ACESO_Z", STORE / "z_epiagent.npy"))
+if Zc.exists() and store is not None:
+    z = np.load(Zc, mmap_mode="r")
+    rng = np.random.default_rng(0)
+    take = np.sort(rng.choice(z.shape[0], size=min(20000, z.shape[0]), replace=False))
+    Zs = np.asarray(z[take], dtype=np.float32)
+    lab = store.cells["cell_type"].astype(str).to_numpy()[take]
+    keep = pd.Series(lab).groupby(lab).transform("size").to_numpy() >= 200
+    Zs, lab = Zs[keep], lab[keep]
+    good = np.isfinite(Zs).all(1)                     # a few corpus rows have no state yet
+    if (~good).any():
+        print(f"{int((~good).sum()):,} of {len(good):,} sampled nuclei have no finite state; dropped")
+    Zs, lab = Zs[good], lab[good]
+    from sklearn.decomposition import PCA
+    P = PCA(n_components=2, random_state=0).fit_transform(Zs - Zs.mean(0))
+    fig, ax = aceso.plot_state_embedding(P, lab)
+    ax.set_title(f"the state space: {len(lab):,} corpus nuclei, PCA of z", loc="left", fontsize=12)
+    print(f"{len(lab):,} nuclei, {pd.Series(lab).nunique()} cell types with >= 200 cells")
+else:
+    print(f"no corpus states at {Zc}; stage 0 writes them, or set $ACESO_Z")
+""")
+
 md(r"""
 One failure mode worth naming: a **whole-cell** scRNA profile encoded as if it were a nucleus lands in
 the wrong place in z, because the cytoplasmic fraction changes which genes are detected. The fix is
@@ -398,6 +495,33 @@ print(aceso.predict_profiles.__doc__.strip().splitlines()[0])
 print(aceso.aggregate_regions.__doc__.strip().splitlines()[0])
 """)
 
+code(r"""
+LOCI = pathlib.Path(os.environ.get("ACESO_VARIANT_LOCI", ROOT / "paper/fig4/results/panel_c_loci"))
+npz = LOCI / "ABCC6.npz"
+if npz.exists():
+    d = np.load(npz, allow_pickle=True)
+    ref, alt = np.asarray(d["ref"]), np.asarray(d["alt"])
+    states = [s.decode() if isinstance(s, bytes) else str(s) for s in np.asarray(d["states"])]
+    pos, start = int(d["pos"]), int(d["start"])
+    bins = np.arange(ref.shape[1]) * 32 + start
+    lo = max(0, (pos - start) // 32 - 60); hi = min(ref.shape[1], (pos - start) // 32 + 60)
+    fig, axes = plt.subplots(len(states), 1, figsize=(6.4, 1.05 * len(states)), sharex=True)
+    for ax, k in zip(np.atleast_1d(axes), range(len(states))):
+        ax.fill_between(bins[lo:hi] / 1e6, ref[k, lo:hi], color="#9aa3ad", step="mid", label="reference")
+        ax.step(bins[lo:hi] / 1e6, alt[k, lo:hi], color="#d62728", lw=1.0, where="mid", label="alternate")
+        ax.axvline(pos / 1e6, color="k", lw=0.6, ls=(0, (3, 3)))
+        ax.set_ylabel(states[k][:16], rotation=0, ha="right", va="center", fontsize=9)
+        ax.set_yticks([])
+    np.atleast_1d(axes)[0].legend(frameon=False, fontsize=9, loc="upper right")
+    np.atleast_1d(axes)[-1].set_xlabel(f"{d['chrom']} (Mb)")
+    np.atleast_1d(axes)[0].set_title("ABCC6 promoter variant: the same DNA read in each cell state",
+                                     loc="left", fontsize=12)
+    fig.tight_layout()
+    print(f"{ref.shape[1]:,} bins of 32 bp, {len(states)} cell states, variant at {int(d['chrom']) if str(d['chrom']).isdigit() else d['chrom']}:{pos:,}")
+else:
+    print(f"no predicted locus at {npz}; it is written by the variant-scoring step, or set $ACESO_VARIANT_LOCI")
+""")
+
 md(r"""
 ## Part 11 · Judging a trained model
 
@@ -417,6 +541,56 @@ two and zero on the third.
 code(r"""
 for f in ("profile_pearson", "pseudobulk_pearson", "knn_smoothed_pearson"):
     print(f"{f:22s} {getattr(aceso, f).__doc__.strip().splitlines()[0]}")
+""")
+
+code(r"""
+LFL = pathlib.Path(os.environ.get("ACESO_LIKE_FOR_LIKE",
+                                  ROOT / "paper/fig5/supp_tables/TableS5_10_like_for_like.tsv"))
+if LFL.exists():
+    t5 = pd.read_csv(LFL, sep="\t")
+    t5 = t5[t5.dna.eq("all DNA")] if "dna" in t5 else t5
+    y = np.arange(len(t5))
+    fig, ax = plt.subplots(figsize=(5.8, 0.42 * len(t5) + 1.2))
+    ax.barh(y - 0.19, t5.measured_half_vs_half, height=0.36, color="#9aa3ad",
+            label="measurement against its own other half")
+    ax.barh(y + 0.19, t5.predicted_vs_half, height=0.36, color="#4c72b0",
+            label="prediction against the measurement")
+    ax.set_yticks(y); ax.set_yticklabels([f"{a_} · {d_}" for a_, d_ in zip(t5.axis, t5.data)], fontsize=9)
+    ax.set_xlabel("Pearson r over elements"); ax.invert_yaxis()
+    ax.legend(frameon=False, fontsize=9, loc="lower right")
+    ax.set_title("a prediction is judged against what the measurement reproduces",
+                 loc="left", fontsize=12)
+    fig.tight_layout()
+    print(t5[["data", "axis", "elements", "measured_half_vs_half", "predicted_vs_half", "ratio"]]
+          .to_string(index=False))
+else:
+    print(f"no like-for-like table at {LFL}; set $ACESO_LIKE_FOR_LIKE")
+""")
+
+md(r"""
+## Notes
+
+* The encoder and decoder are separate jobs on purpose: stage 1 needs scGPT, stage 2 needs the
+  AlphaGenome trunk and the fragment files, and they are rarely installed in one environment.
+  `aceso.require_sites(...)` resolves every external path at start-up and fails there rather than
+  three hours into a job; `verify_released_weights` checks a downloaded checkpoint against its
+  recorded md5 before it is loaded.
+* Fragments are the ATAC target, so a sample with no fragment file contributes to stage 1 and not to
+  stage 2. `TrainingStore.summary()` reports that split explicitly.
+* The two heads are not on the same scale. The RNA loss reaching the shared trunk is damped by
+  `rna_trunk_scale` because, measured on the shared adapters, the RNA term's gradient was 85,260x the
+  ATAC term's (2.45 against 2.4e-5); left alone the ATAC head trains on what is left over. The RNA
+  read-out itself always gets the full gradient.
+* `freeze_trunk` defaults to True, and flipping it also invalidates the argument that a linear
+  read-out suffices. It is a modelling decision, not a flag to flip idly.
+* After any change of batch statistics, `recalibrate_bn` re-estimates the trunk's BatchNorm buffers;
+  skipping it shifts every prediction by a constant that is easy to mistake for a result.
+* The corpus is human. A model trained on it transfers to other genomes through the sequence trunk,
+  but the states it knows are the ones its corpus contained — on a mouse embryo benchmark the v1
+  model, trained on that organism, remains the better one.
+* Every figure in this notebook is produced by the cell above it from the data it names. A cell whose
+  input is absent prints what is missing and moves on, so the notebook runs anywhere Epione is
+  installed; it simply has fewer figures there.
 """)
 
 
