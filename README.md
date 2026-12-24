@@ -27,54 +27,87 @@
 
 ## What is Epione?
 
-**Epione** is a Python framework for **single-cell epigenomic analysis** and **generative modeling**. Named after the Greek goddess of healing, Epione aims to provide tools for understanding epigenomic landscapes in single cells.
+**Epione** is a Python framework for single-cell and spatial epigenomics. Named after the Greek goddess
+of soothing, it carries one analysis chain from raw reads to regulatory inference, and a set of sequence
+models that predict chromatin from DNA and cell state.
 
-> ⚠️ **Version 0.0.1**: This is an early development version. Core features are still being implemented.
+Established methods are ported into Python rather than wrapped: Harmony, chromVAR, ArchR's gene scores,
+imputation and trajectories, Cicero, HINT-ATAC, TOBIAS, PRINT, SCENIC+, Pando, epiAneufinder and others
+run in one environment, on `AnnData`, against the numbers their original implementations produce.
 
 ## Installation
 
-**From source:**
 ```bash
-git clone https://github.com/aristoteleo/epione.git
-cd epione
-pip install -e .
+pip install epione
 ```
 
-> 📋 PyPI release coming in future versions
+Optional features pull their own dependencies, so the base install stays small:
 
-## Basic Usage
+```bash
+pip install "epione[motif]"        # motif matching, chromVAR, logos
+pip install "epione[footprint]"    # footprinting (PRINT, HINT-ATAC, TOBIAS)
+pip install "epione[diffexp]"      # differential accessibility with edgeR/DESeq2 parity
+pip install "epione[hic]"          # Hi-C matrices, balancing, contacts
+pip install "epione[seq2print]"    # sequence models with pretrained weights
+pip install "epione[upstream]"     # FASTQ to fragments
+```
+
+Development install:
+
+```bash
+git clone https://github.com/aristoteleo/epione.git
+cd epione && pip install -e ".[test]"
+```
+
+## Quick start
 
 ```python
 import epione as epi
 
-# Basic functionality coming soon
-# Check documentation for current capabilities
+adata = epi.datasets.pbmc10k_multiome_atac()      # fragments with cell types
+
+epi.pp.qc(adata)                                   # TSS enrichment, nucleosome signal, depth
+epi.pp.bayes_doublets(adata)                       # Bayesian doublet inference
+epi.tl.iterative_lsi(adata)                        # ArchR-style iterative LSI
+epi.tl.harmony(adata, batch_key="sample")          # batch correction (port of R harmony 1.2.4)
+epi.tl.clusters(adata, method="leiden")
+epi.tl.umap(adata)                                 # device="cuda" for the GPU path
+epi.pl.embedding(adata, color="cell_type")
+
+epi.tl.add_gene_score_matrix(adata)                # ArchR gene scores
+epi.tl.find_marker_features(adata, groupby="cell_type")
+epi.tl.add_motif_matrix(adata)
+epi.tl.compute_deviations(adata)                   # chromVAR
+epi.tl.peak_to_gene(adata)                         # enhancer-gene links
 ```
 
-## Requirements
+## What is in the package
 
-- Python 3.10+
-- Core dependencies:
-  - `numpy`, `pandas`, `scipy`
-  - `anndata`
-  - Additional dependencies will be defined as features are implemented
+| | |
+|---|---|
+| **Upstream** | FASTQ to fragments (bowtie2, bwa-mem2, samtools, MACS2), barcode correction, bigwig |
+| **Preprocessing** | fragment import, tile and peak matrices, QC, doublets (Bayesian, Scrublet, AMULET, scDblFinder, ArchR) |
+| **Dimensionality reduction** | LSI, iterative LSI, BiRMT/BiRMT-2 for sparse binary data, Harmony, optimal-transport batch correction |
+| **Clustering and embedding** | Leiden, Louvain (R igraph port), k-means, hierarchical; UMAP, t-SNE, diffusion maps |
+| **Gene-level** | gene scores, marker features, MAGIC imputation, module scores, label transfer from scRNA-seq |
+| **Regulatory** | peak calling, motif enrichment, chromVAR deviations, TF activity and occupancy, footprinting (PRINT, HINT-ATAC, TOBIAS), co-accessibility, peak-to-gene links |
+| **Networks** | SCENIC+ enhancer-driven GRNs, Pando |
+| **Spatial** | spatial neighbours, domains and Moran's I; SpatialGlue, INSTINCT, PRAGA, SpaMosaic, MISO, COSMOS, AEGLE, CANDIES, PRESENT |
+| **3D genome** | Hi-C and single-cell Hi-C, contacts, Higashi |
+| **Copy number** | CNV calling from scATAC (epiAneufinder port) |
+| **Multiomics** | WNN, joint embeddings, RNA-to-ATAC translation (BABEL, scButterfly, scPair, JAMIE, multiDGD) |
+| **Sequence models** | ACESO, scBasset, PeakVI, ChromBPNet, gReLU, scooby, seq2PRINT, with a checkpoint registry |
+| **GPU** | `device="cuda"` or `backend="rapids"` for LSI, UMAP, topic modelling and motif scanning |
 
 ## Documentation
 
-Documentation is being developed and will be available at the project website. Current documentation drafts are in the `epione_guide/` directory.
+Guide and API reference: `epione_guide/`. Tutorials cover the chain from fragments to regulatory
+networks, the footprinting and sequence-model paths, and the spatial methods.
 
-## Development Status
+## Development status
 
-**Version 0.0.1** includes:
-- Project structure and basic setup
-- Initial documentation framework
-- Core package skeleton
-
-**Coming in future versions:**
-- Single-cell data processing utilities
-- Generative modeling tools
-- Visualization functions
-- Comprehensive tutorials and examples
+The package is in active development and the API may still change between minor versions. The changelog
+records what each release adds: `epione_guide/changelog.md`.
 
 ## Contributing
 

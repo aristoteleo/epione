@@ -71,10 +71,37 @@ def MultiFragmentReader(readers: Sequence, names: Optional[Sequence[str]] = None
 
 
 def build_decoder(cell_emb_dim: int, device: str = "cuda", checkpoint: Optional[str] = None, train: bool = True,
-                  backbone: str = "borzoi"):
+                  backbone: str = "borzoi", conditioning: str = "linear", conditioning_config=None):
     """scooby with upstream LoRA, ATAC track only, on Borzoi or Flashzoi (:mod:`._backbone`; on Flashzoi
     the attention LoRA is added on the q/v rows of the fused Wqkv). ``checkpoint`` overrides the
-    backbone's default weights."""
+    backbone's default weights.
+
+    ``conditioning`` chooses where the cell state enters the decoder:
+
+    ``"linear"`` (default)
+        the published model: the trunk is cell-independent and z sets the weights of the 1x1 read-out.
+    ``"molora"``
+        a mixture of LoRA experts in the upper trunk, so the state changes the sequence features
+        themselves (:mod:`._molora`); ``conditioning_config`` takes a :class:`._molora.MoLoRAConfig`.
+    ``"film"``
+        FiLM modulation of the trunk features (:mod:`._filmhead`); ``conditioning_config`` takes a
+        :class:`._filmhead.FiLMConfig`.
+
+    The two state-conditioned variants are kept as supported alternatives, not as the default: on the
+    held-out benchmark they did not beat the linear read-out, and the MoLoRA gate collapsed to a per-cell
+    entropy of 1.351 against a possible ln 4 = 1.386, which makes the mixture one unconditional adapter.
+    Both are available for retraining on a different corpus, where the gate may behave differently.
+    """
+    if conditioning not in ("linear", "molora", "film"):
+        raise ValueError(f"conditioning must be 'linear', 'molora' or 'film', got {conditioning!r}")
+    if conditioning == "molora":
+        from ._molora import MoLoRAConfig, build_aceso_decoder
+        return build_aceso_decoder(cell_emb_dim, config=conditioning_config or MoLoRAConfig(), device=device,
+                                   checkpoint=checkpoint, train=train, backbone=backbone)
+    if conditioning == "film":
+        from ._filmhead import FiLMConfig, build_film_decoder
+        return build_film_decoder(cell_emb_dim, config=conditioning_config or FiLMConfig(), device=device,
+                                  checkpoint=checkpoint, train=train, backbone=backbone)
     if backbone == "alphagenome":
         from ._alphagenome import load_alphagenome_scooby
         return load_alphagenome_scooby(cell_emb_dim, device=device, train=train, weights=checkpoint)
