@@ -75,6 +75,10 @@ _MODULES = {
     # the published trainings: v1 on one reference multiome, v2 on the two-million-nucleus corpus
     "_v1_encoder": ["V1EncoderConfig", "train_v1_encoder"],
     "_v1_decoder": ["V1DecoderConfig", "train_v1_decoder"],
+    # the release: the checkpoints of the figures, their checksums, and their loaders
+    "_released": ["MOUSE_ENCODER", "MOUSE_DECODER", "MOUSE_DECODER_INIT", "MOUSE_STATES",
+                  "released_weights_dir", "released_table", "verify_released_weights",
+                  "released_checkpoint", "load_released_decoder", "load_released_encoder"],
     "_store": ["StoreConfig", "build_training_store", "TrainingStore"],
     "_axes": ["AXES", "build_axes"],
     "_exon": ["ExonMasks", "build_exon_masks"],

@@ -189,3 +189,51 @@ def test_trainable_state_keeps_batchnorm_statistics():
         h = torch.cat([m.conv(s[None].permute(0, 2, 1)) for s in seqs], 0)
     assert torch.allclose(m.bn.running_mean, h.mean((0, 2)), atol=1e-4)
     assert not m.bn.training and m.bn.momentum == 0.1
+
+
+# --- the Zenodo model archive (epione.models.aceso._released) -------------------------------------
+# No weights are needed: the module is about resolving the archive, reading its table and checking
+# its checksums, and each of those is exercised on a two-row archive built in the test.
+
+def _fake_archive(tmp_path):
+    (tmp_path / "weights" / "aceso_mouse").mkdir(parents=True)
+    payload = b"not a checkpoint"
+    (tmp_path / "weights" / "aceso_mouse" / "encoder.pt").write_bytes(payload)
+    import hashlib
+    rows = [
+        {"file": "aceso_mouse/encoder.pt", "original_path": "gse205117/scgpt/best.pt",
+         "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+         "model": "ACESO-mouse", "component": "RNA encoder", "derived_from": "scGPT", "used_in": "Fig 3"},
+        {"file": "aceso_human/decoder.pt", "original_path": "aceso/runs/s2_C/final.pt",
+         "bytes": 7, "sha256": "0" * 64,
+         "model": "ACESO-human", "component": "decoder", "derived_from": "AlphaGenome", "used_in": "Fig 4-6"},
+    ]
+    pd.DataFrame(rows).to_csv(tmp_path / "MODELS.tsv", sep="\t", index=False)
+    return tmp_path
+
+
+def test_released_weights_dir_reports_what_it_tried(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACESO_WEIGHTS", str(tmp_path / "nothing-here"))
+    monkeypatch.setenv("EPIONE_ROOT", str(tmp_path / "nothing-here"))
+    assert aceso.released_weights_dir(required=False) is None
+    with pytest.raises(FileNotFoundError) as e:
+        aceso.released_weights_dir()
+    assert "nothing-here" in str(e.value)            # the message names the paths that were tried
+
+
+def test_released_table_marks_which_files_are_present(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACESO_WEIGHTS", str(_fake_archive(tmp_path)))
+    t = aceso.released_table()
+    assert list(t["file"]) == ["aceso_mouse/encoder.pt", "aceso_human/decoder.pt"]
+    assert list(t["exists"]) == [True, False]        # only the first was written
+
+
+def test_verify_released_weights_catches_a_wrong_checksum(tmp_path, monkeypatch):
+    root = _fake_archive(tmp_path)
+    monkeypatch.setenv("ACESO_WEIGHTS", str(root))
+    one = ["aceso_mouse/encoder.pt"]
+    ok = aceso.verify_released_weights(files=one)
+    assert bool(ok["bytes_ok"].iloc[0]) and bool(ok["sha_ok"].iloc[0])
+    (root / "weights" / "aceso_mouse" / "encoder.pt").write_bytes(b"tampered, same length")
+    bad = aceso.verify_released_weights(files=one)
+    assert not bool(bad["sha_ok"].iloc[0])           # the checksum is what catches it

@@ -7,6 +7,16 @@ The format roughly follows Keep a Changelog.
 
 ## Unreleased
 
+### Added
+- `epione.models.aceso._released`: where the Zenodo model archive is (`released_weights_dir`), what
+  is in it (`released_table`), whether its bytes are the published ones (`verify_released_weights`)
+  and how to load a checkpoint (`released_checkpoint`, `load_released_encoder`,
+  `load_released_decoder`), with the mouse checkpoint names as constants. Nothing downloads: the
+  archive is unpacked and pointed at with `$ACESO_WEIGHTS`.
+- The ACESO v1 tutorial reads the released weights rather than paths inside the analysis tree, so a
+  reader with the archive can reproduce its figures.
+
+
 
 ## 0.1.0 — 2026-12-20
 
