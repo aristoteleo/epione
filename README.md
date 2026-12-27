@@ -35,6 +35,43 @@ Established methods are ported into Python rather than wrapped: Harmony, chromVA
 imputation and trajectories, Cicero, HINT-ATAC, TOBIAS, PRINT, SCENIC+, Pando, epiAneufinder and others
 run in one environment, on `AnnData`, against the numbers their original implementations produce.
 
+## Skills for Codex and Claude Code
+
+Start a new session in this checkout. Codex reads [.agents/skills](.agents/skills)
+and Claude Code uses the same six folders through [.claude/skills](.claude/skills).
+Use a checkout with symlink support. If links are unavailable, copy the six
+skill directories into a local Claude Code skills directory instead.
+The skills use the repository's notebooks and Python source, so keep the
+checkout available even if you install the package separately.
+
+| Workflow | Codex | Claude Code |
+| --- | --- | --- |
+| Single-cell ATAC QC, peaks and clustering | `$epione-atac` | `/epione-atac` |
+| Bulk ATAC, ChIP-seq and CUT&RUN | `$epione-bulk` | `/epione-bulk` |
+| Bulk and single-cell Hi-C | `$epione-hic` | `/epione-hic` |
+| Footprints, TF activity and regulatory networks | `$epione-regulation` | `/epione-regulation` |
+| Multiome, spatial domains and translation | `$epione-multiome` | `/epione-multiome` |
+| Sequence models, variant effects and ACESO | `$epione-models` | `/epione-models` |
+
+Example requests
+
+> $epione-hic I have a raw .scool and cell type labels. Write a script to compare compartments across groups using a shared model.
+
+> /epione-atac Adapt the preprocessing tutorial to my fragments.tsv.gz and hg38 GTF. Show the QC plots before choosing thresholds.
+
+The guide helper needs only Python 3.10+ and reads source without importing
+Epione, executing cells or printing saved outputs. Use bare definition names
+for API lookup. It lists all matching top-level functions and classes, so
+check the relevant package exports for aliases. Running analyses requires
+the dependencies and data for the selected workflow.
+
+```bash
+python scripts/epione_guide.py tutorial
+python scripts/epione_guide.py tutorial single/sc_hic_loop
+python scripts/epione_guide.py tutorial single/sc_hic_loop 4-5
+python scripts/epione_guide.py api call_loops
+```
+
 ## Installation
 
 ```bash
